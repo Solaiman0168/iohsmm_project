@@ -2,7 +2,13 @@ seed: 42
 data:
   raw_dir: data/raw
   train_file: train.txt
+  processed_dir: data/processed
 split:
   train_frac: 0.70
   val_frac: 0.15
   test_frac: 0.15
+preprocess:
+  n_regimes: 6
+  min_unique_values: 15     # raw-এ এর কম আলাদা মান থাকলে sensor বাদ
+  min_abs_corr: 0.20        # RUL-এর সাথে |Spearman| এর কম হলে বাদ
+  smooth_window: 5          # causal (শুধু অতীত) moving average
