@@ -22,3 +22,6 @@ baseline:
   n_pca: 5
 hsmm:
   n_iter: 25
+iohmm:
+  n_states_list: [3, 4, 5, 6]
+  cv_states: [4, 6]
