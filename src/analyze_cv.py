@@ -64,7 +64,8 @@ print(f"  90% interval [q05,q95] coverage (raw): "
 
 # ---------------------------------------------------------------- nested (leave-one-fold-out) predictions
 P = {k: np.zeros(n) for k in ["raw_q50", "raw_qstar", "recal_q50", "recal_qstar", "raw_bayes", "recal_bayes",
-                              "raw_bayes_tr", "recal_bayes_tr", "crecal_q50", "crecal_qstar", "crecal_bayes_tr"]}
+                              "raw_bayes_tr", "recal_bayes_tr", "crecal_q50", "crecal_qstar", "crecal_bayes_tr",
+                              "crecal_lo", "crecal_hi", "raw_lo", "raw_hi"]}
 
 
 def trunc(pmf, ymax):
@@ -110,6 +111,10 @@ for f in range(K):
         sc_c.append(score_of(pr_ot, D.y.values[ot]))
     qcc = GRID[int(np.argmin(sc_c))]; chosen["crecal"].append(qcc)
     P["crecal_q50"][te] = [quantile_recal(pmfs[i], 0.5, rc(i)) for i in te]
+    P["crecal_lo"][te] = [quantile_recal(pmfs[i], 0.05, rc(i)) for i in te]
+    P["crecal_hi"][te] = [quantile_recal(pmfs[i], 0.95, rc(i)) for i in te]
+    P["raw_lo"][te] = [quantile_raw(pmfs[i], 0.05) for i in te]
+    P["raw_hi"][te] = [quantile_raw(pmfs[i], 0.95) for i in te]
     P["crecal_qstar"][te] = [quantile_recal(pmfs[i], qcc, rc(i)) for i in te]
     P["crecal_bayes_tr"][te] = [bayes_optimal(trunc(rc(i).pmf(pmfs[i]), ym(i)), S) for i in te]
     for i in te:
