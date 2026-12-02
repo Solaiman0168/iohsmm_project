@@ -121,6 +121,7 @@ for k, f in enumerate(folds):
     lo6, hi6 = conformal_signed(yc - mu_c, mu_c, mu_n, 3)
 
     out = pts[["unit", "t"]].copy(); out["fold"] = k; out["y"] = yn
+    out["pid"] = np.arange(len(out))      # row order inside the fold = order of the saved HSMM pmfs
     for name, pr, lo, hi in [
         ("GBR+conformal (global)", pn, lo1, hi1),
         ("GBR+conformal (conditional)", pn, lo2, hi2),
@@ -136,9 +137,10 @@ for k, f in enumerate(folds):
 
 B = pd.concat(rows, ignore_index=True)
 H = pd.read_csv("results/08_cv_points.csv")
-M = B.merge(H[["fold", "unit", "t", "crecal_q50", "crecal_lo", "crecal_hi", "raw_q50", "raw_lo", "raw_hi", "raw_qstar"]],
-            on=["fold", "unit", "t"], how="left")
-assert M.crecal_q50.notna().all(), "points did not align with 08_cv_points.csv"
+H["pid"] = H.groupby("fold").cumcount()
+M = B.merge(H[["fold", "pid", "unit", "t", "crecal_q50", "crecal_lo", "crecal_hi", "raw_q50", "raw_lo", "raw_hi", "raw_qstar"]],
+            on=["fold", "pid", "unit", "t"], how="left", validate="one_to_one")
+assert M.crecal_q50.notna().all() and len(M) == len(B), "points did not align with 08_cv_points.csv"
 M["HSMM raw (q05/q95)|pred"], M["HSMM raw (q05/q95)|lo"], M["HSMM raw (q05/q95)|hi"] = M.raw_qstar, M.raw_lo, M.raw_hi
 M["HSMM cond. recalibrated|pred"], M["HSMM cond. recalibrated|lo"], M["HSMM cond. recalibrated|hi"] = \
     M.crecal_q50, M.crecal_lo, M.crecal_hi
