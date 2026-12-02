@@ -159,11 +159,72 @@ class HSMM:
         acc["S2"] += gamma.T @ (X ** 2)
         return LL, True
 
+    # ------------------------------------------------- right-censored sequences
+    def _backward_cens(self, C):
+        """LB[t,k] = log P(y_{t+1:T}, the LAST segment is still running at T | segment of state k ends at t).
+        Used for engines observed only up to T (no failure seen): the final state is censored."""
+        T, N, D = len(C) - 1, self.N, self.D
+        LB = np.full((T + 1, N), NEG)
+        for t in range(T - 1, 0, -1):
+            e = T - t
+            ong = (C[T, 1:] - C[t, 1:] + self.logS_[1:, e]) if e <= D else np.full(N - 1, NEG)
+            d = np.arange(1, min(D, T - t) + 1)
+            comp = self.logdur_[1:, d].T + (C[t + d][:, 1:] - C[t][None, 1:]) + LB[t + d, 1:]
+            LB[t, : N - 1] = logsumexp(np.vstack([ong[None, :], comp]), axis=0)
+        return LB
+
+    def _loglik_cens(self, C, LB):
+        T, D = len(C) - 1, self.D
+        ong0 = C[T, 0] + self.logS_[0, T] if T <= D else NEG
+        d = np.arange(1, min(D, T - 1) + 1)
+        comp = logsumexp(self.logdur_[0, d] + C[d, 0] + LB[d, 0]) if len(d) else NEG
+        return float(np.logaddexp(ong0, comp))
+
+    def loglik_censored(self, X):
+        C = self._cum(X)
+        return self._loglik_cens(C, self._backward_cens(C))
+
+    def _estep_censored(self, X, acc):
+        T, N, D = len(X), self.N, self.D
+        C = self._cum(X)
+        LA, LB = self._forward(C), self._backward_cens(C)
+        L = self._loglik_cens(C, LB)
+        if not np.isfinite(L):
+            return 0.0, False
+        diff = np.zeros((T + 2, N))
+        for t in range(1, T):                                   # completed segments
+            d = np.arange(1, min(t, D) + 1)
+            s = t - d
+            xi = np.exp(self.logdur_[:, d].T + (C[t][None, :] - C[s]) + LA[s, :N] + LB[t][None, :] - L)
+            acc["wdur"][:, 1: len(d) + 1] += xi.T
+            diff[s + 1] += xi
+            diff[t + 1] -= xi.sum(0)
+        s = np.arange(max(0, T - D), T)                         # the running (censored) segment
+        e = T - s
+        W = np.exp(LA[s][:, :N] + (C[T][None, :] - C[s]) + self.logS_[:, e].T - L)
+        for k in range(N):
+            for i in np.nonzero(W[:, k] > 1e-12)[0]:
+                ei = int(e[i])
+                acc["wdur"][k, ei: D + 1] += W[i, k] * np.exp(self.logdur_[k, ei: D + 1] - self.logS_[k, ei])
+        diff[s + 1] += W
+        diff[T + 1] -= W.sum(0)
+        gamma = np.cumsum(diff, axis=0)[1: T + 1]
+        acc["S0"] += gamma.sum(0)
+        acc["S1"] += gamma.T @ X
+        acc["S2"] += gamma.T @ (X ** 2)
+        return L, True
+
     # --------------------------------------------------------------------- fit
-    def fit(self, train_df):
+    def fit(self, train_df, censored_df=None):
+        """train_df: complete run-to-failure engines.  censored_df (optional): engines observed only up to
+        some cycle (failure not seen); their last state is treated as right-censored."""
         seqs = [e.sort_values("cycle")[self.sensors].values
                 for _, e in train_df.groupby("unit")]
         seqs = [x for x in seqs if len(x) >= self.N]
+        cens = []
+        if censored_df is not None:
+            cens = [e.sort_values("cycle")[self.sensors].values for _, e in censored_df.groupby("unit")]
+            cens = [x for x in cens if len(x) >= 5]
         N, d = self.N, seqs[0].shape[1]
         lens = np.array([len(x) for x in seqs])
         self.D = self.D or int(lens.max())
@@ -186,6 +247,9 @@ class HSMM:
             for x in seqs:
                 l, ok = self._estep(x, acc)
                 ll += l
+            for x in cens:
+                l, ok = self._estep_censored(x, acc)
+                ll += l
             self.ll_history_.append(ll)
             if self.verbose:
                 print(f"  iter {it:2d}  loglik {ll:,.2f}")
@@ -201,7 +265,9 @@ class HSMM:
         self.loglik_ = float(sum(self.loglik(x) for x in seqs))
         n_par = N * d * 2 + N * 2
         self.n_params_ = n_par
-        self.bic_ = -2 * self.loglik_ + n_par * np.log(sum(lens))
+        self.n_censored_ = len(cens)
+        self.bic_ = -2 * (self.loglik_ + sum(self.loglik_censored(x) for x in cens)) + \
+            n_par * np.log(sum(lens) + sum(len(x) for x in cens))
         self._build_future()
         return self
 
