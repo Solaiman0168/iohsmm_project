@@ -1,0 +1,1054 @@
+=====================================================
+Date: 28 November 2026
+=====================================================
+
+What I did today
+----------------
+1. Built the project folder structure (iohsmm_project: data, notebooks,
+   paper, results, src, config.yaml, README.md, requirements.txt).
+2. Extracted Challenge_Data.zip and placed it in data/raw
+   (train.txt, test.txt, final_test.txt, readme.txt, Challenge Data
+   Description 2016.pdf).
+3. Created a Python virtual environment (venv) and installed packages
+   (numpy, pandas, scipy, scikit-learn, matplotlib, hmmlearn, pyyaml,
+   jupyter).
+4. Initialized Git and created .gitignore.
+5. Filled in config.yaml (seed=42, split 70/15/15).
+6. Wrote src/data.py (load_raw, add_rul, split_units).
+7. Ran src/explore.py to inspect the data and generated two plots
+   (results/01_op_settings.png, results/02_engine1_sensors.png).
+
+What I learned about the data
+------------------------------
+- train.txt: 218 engines, 45,918 rows, no missing values.
+- Each row has 26 columns: unit, cycle, 3 operating settings, 21 sensors
+  (the readme says 26 sensors, but there are actually 21).
+- Engine life: min 128, max 357, mean ~210.6, std ~43.6 cycles.
+- test.txt (218 engines) and final_test.txt (435 engines): truncated
+  before failure, true RUL is not available (confirmed in the readme).
+  So I will create my own train/val/test split only from train.txt.
+- Split (by engine, seed=42): train 152 / val 32 / test 34 engines.
+- The operating setting plot clearly shows 6 clusters, which matches the
+  6 flight conditions in the Saxena paper.
+- In the sensor vs. cycle plot, values jump between several levels.
+  This is the effect of regime changes. Without regime-wise
+  normalization, the degradation trend cannot be seen.
+
+Decisions
+---------
+- Number of regime clusters = 6 (KMeans). This regime ID will be the
+  input U for the IOHSMM.
+- Normalization mean/std will be computed only from train engines
+  (to avoid leakage).
+
+Problems / Questions
+--------------------
+- No errors encountered.
+- I will ask the professor: if the regime changes randomly per cycle,
+  then how is it best to incorporate that into the input duration or
+  transition?
+
+Next tasks
+---------------------
+1. Add regime clustering to src/data.py (KMeans, 6 clusters, fit only
+   on train).
+2. Regime-wise sensor normalization.
+3. Sensor selection (drop near-constant sensors, select based on trend).
+4. Compare plots before and after normalization.
+5. Start reading pages 5-7 of the Saxena paper and sections 2-3 of the
+   Input-Output Hidden Markov Model for Diagnosis of Complex System.
+
+
+=====================================================
+Date: 29 November 2026
+=====================================================
+
+What I did today (Step 3: Preprocessing)
+-----------------------------------------
+1. Updated src/data.py: added RegimeModel, RegimeScaler,
+   sensor_trend_table, select_sensors, smooth_causal.
+2. Created src/prepare.py, added a preprocess section to config.yaml
+   (n_regimes=6, min_unique_values=15, min_abs_corr=0.20,
+   smooth_window=5).
+3. Ran python src/prepare.py. The output matched exactly on my machine
+   and on Claude's machine.
+4. Generated: data/processed/{train,val,test}.csv, preproc.joblib,
+   results/03_before_after.png, 03_sensor_trend_table.csv,
+   03_sensor_selection.json, 04_sensors_vs_rul.png.
+
+Process and rationale
+---------------------
+- Regime: KMeans (k=6) on the 3 operating settings, fit only on train.
+  Going from k=5 to k=6 drops inertia from ~1830 to ~0, meaning there
+  are exactly 6 regimes (matches the 6 flight conditions in the Saxena
+  paper). Train regime counts: {0: 4861, 1: 8146, 2: 4769, 3: 4902,
+  4: 4784, 5: 4848}. Regime 1 (op1~42) appears more frequently; this is
+  a property of the data itself.
+- Normalization: each sensor is standardized separately within each
+  regime. Mean/std computed only from train (to avoid leakage). The
+  before/after plot shows raw sensors jumping around randomly, while
+  after normalization a clear degradation trend appears.
+- Sensor selection (kept 14, dropped 7):
+    Kept: s2, s3, s4, s7, s8, s9, s11, s12, s13, s14, s15, s17,
+          s20, s21
+    Dropped: s1, s5, s6, s10, s16, s18, s19 (only 2 to 14 unique values
+             in raw, i.e. regime-dependent or low resolution).
+  The kept sensors have |Spearman corr| with RUL greater than 0.2.
+- Smoothing: causal (trailing) moving average over 5 cycles. Did not
+  use a centered window, because that leaks future-cycle information.
+- Split: by engine, seed=42: train 152 / val 32 / test 34
+  (rows: 32310 / 6409 / 7199).
+
+Important findings (for the paper's argument)
+---------------------------------------------
+1. Degradation starts late. Sensors are nearly flat until about
+   RUL 150-200, then they bend. In other words, the engine stays in a
+   healthy state for a long time. HMM's implicit geometric duration
+   cannot capture this well. This is the strongest argument for using
+   HSMM. It needs to be proven with data (duration histogram, compared
+   with a geometric fit).
+2. Engines are not all alike. For s8, s9, s13, s14, some engines rise
+   very fast near the end while others stay nearly flat. The rate of
+   degradation differs across engines, so duration variance will be
+   large.
+
+Design decisions
+----------------
+- Regime ID (0 to 5) = input U for the IOHSMM.
+- Emission continuous (Gaussian), because C-MAPSS sensors are
+  continuous, whereas Shahin's paper uses discrete symbols.
+- The test set will be used only once at the end; selection will be
+  done on the validation set.
+
+Problems / Questions
+--------------------
+- No errors encountered.
+- I will ask the professor: the regime changes randomly per cycle, so
+  how is it best to incorporate that into input duration/transition?
+  Also, after regime-wise normalization, is it enough to keep the input
+  only in transition/duration?
+- Should I feed the 14 sensors directly into the Gaussian emission, or
+  reduce them with PCA? (Will test in Step 4)
+
+Next tasks (Step 4)
+-------------------
+1. src/metrics.py: RMSE, MAE, PHM08 score (I'll take a1, a2 from
+   equation 9 in the Saxena paper).
+2. Naive baseline.
+3. Left-right HMM baseline (hmmlearn GaussianHMM), compare 14 sensors
+   vs. PCA.
+4. Measure results on the validation set, save tables in results/.
+5. Start the literature review: find papers on HMM/HSMM/IOHMM
+   prognostics for C-MAPSS and build a table.
+6. Read pages 5-7 of the Saxena paper and sections 2-3 of the Shahin
+   paper.
+
+
+   =====================================================
+Date: 29 November 2026 (Step 4)
+=====================================================
+
+What I did today (Step 4: Metrics and Baselines)
+------------------------------------------------
+1. Created src/metrics.py: RMSE, MAE, PHM08 asymmetric score
+   (equation 9 from the Saxena paper, a1=13, a2=10; d = estimated - true;
+   if early, exp(-d/a1)-1, if late, exp(d/a2)-1).
+2. Created src/evaluation.py: a method for making evaluation points by
+   truncating validation engines at random points.
+3. Created src/baselines.py: NaivePredictor, LeftRightHMM,
+   ElapsedVariant (HMM + elapsed time), GBRBaseline.
+4. Created and ran src/run_baselines.py. Added eval and baseline
+   sections to config.yaml.
+5. My machine's output matched Claude's output exactly (only a slight
+   difference in GBR_cap125_nocycle: RMSE 24.63 vs 24.67, due to the
+   random part of gradient boosting; no effect on the story).
+
+Evaluation method
+-----------------
+- Data: only train.txt (test/final_test have no true RUL).
+- Split by engine: train 152 / val 32 / test 34. The test set has not
+  been touched yet; it will be used only once at the end. Selection is
+  done only on val.
+- The real PHM08 test engines are truncated at an average of 136.8
+  cycles (train mean life 210.6, i.e. ~65%). So for each val engine I
+  truncated at a random point between 30%-99% of its life, 5 times
+  (U(0.3, 0.99), mean 0.645). Total 160 points, mean true RUL 73.3.
+  The model only sees cycles before the cut.
+- Metrics: RMSE, MAE, score_sum, score_mean (= sum / n), late_%.
+
+The baselines
+-------------
+1. Naive: RUL = (mean life in train) - (elapsed cycles), minimum 1.
+2. HMM (memoryless): left-right Gaussian HMM, last state absorbing.
+   RUL = expected time to reach the last state + mean dwell in the last
+   state. State means initialized from equal parts of the life (only
+   from train). Features: raw 14 sensors (diag cov) vs. PCA 5
+   (full cov), N = 3, 4, 5, 6, 8.
+3. HMMelapsed: same HMM, but using Viterbi to find the current state
+   and the time spent there (elapsed):
+   RUL = max(mean_dwell_k - elapsed, 1) + mean dwell of the following
+   states. This is a strong HMM baseline (duration information handled
+   heuristically).
+4. GBR (reference, outside the HMM family): gradient boosting, target
+   RUL capped at 125, with and without the cycle feature.
+
+Results (validation, 160 points)
+--------------------------------
+  GBR_cap125_cycle         RMSE 23.14  MAE 17.43  score_mean    17.2
+  GBR_cap125_nocycle       RMSE 24.63  MAE 18.61  score_mean    37.2
+  Naive                    RMSE 37.25  MAE 33.03  score_mean   104.7
+  HMMelapsed_N4_raw14diag  RMSE 39.67  MAE 31.30  score_mean   340.0
+  HMMelapsed_N3_raw14diag  RMSE 41.57  MAE 33.86  score_mean   337.2
+  HMM_N8_pca5full (best plain HMM) RMSE 54.99  score_mean 19,812
+  HMM_N3_pca5full (worst)          RMSE 78.81  score_mean 160,598
+  (Full table: results/05_baselines_val.csv)
+
+Important findings
+------------------
+1. Plain HMM is very poor: RMSE 55-79, 88-95% of predictions are late
+   (overestimating RUL). I diagnosed the cause: the HMM has learned the
+   states and transitions properly (with N=4, mean dwells are 63, 72,
+   45, 32 cycles, summing to ~212 = mean life), but the HMM is
+   memoryless; it does not know how long it has been in this state. At
+   30-50% of life the true RUL is ~115, but the HMM says ~185.
+   => This is the most direct evidence for using HSMM. I will show it
+   in the paper.
+2. Adding elapsed time drops RMSE from ~60 to ~40. But it is still
+   worse than Naive (37.25) and GBR (23.14).
+3. Sanity check: a simple GBR gets RMSE ~23, meaning the sensors
+   contain enough information and the preprocessing is working
+   correctly. The RUL cap (125) has a big effect, because degradation
+   starts late and early-life RUL cannot be inferred from sensors.
+4. GBR only gives a single number. HSMM will give a distribution of
+   RUL, hence quantiles (score-aware prediction) and intervals
+   (calibration). This is the argument for flavour A/B.
+
+Limitations / Caveats
+---------------------
+- Validation is only 32 engines; the 160 points are not independent
+  (5 cuts from the same engine). So small differences among
+  HMMelapsed N=3, 4, 5 (e.g. 337 vs 340) are noise and cannot be used
+  to make decisions. The script's "Best HMM-family" line selects only
+  by score_mean, so it showed N3, but N4's RMSE/MAE are actually
+  better. I will do engine-based k-fold cross-validation in the final
+  comparison.
+- BIC keeps decreasing up to N=8 with no clear elbow, so I cannot
+  choose the number of states by BIC yet. BIC is only comparable within
+  the same feature space (raw14 vs PCA5 cannot be matched).
+- The HMM's initial means are built from fractions of the life
+  (supervised-ish init). Only from train, so no leakage, but I must
+  write this in the paper.
+- PCA (5 comp, full cov) is not consistently better than raw14-diag.
+  For now I will treat raw14 diag as the main feature.
+
+Design decisions
+----------------
+- PHM08 score uses a1=13, a2=10 (Saxena paper, page 8).
+- I will discuss the use of the RUL cap (125) with the professor:
+  should the HSMM's RUL also handle a cap or "long duration of the
+  healthy state" separately?
+- The goal of IOHSMM is not to beat GBR. The goal is to show
+  improvement along HMM -> HMMelapsed -> HSMM -> IOHSMM + distribution/
+  uncertainty (which GBR does not give).
+
+Problems / Questions
+--------------------
+- No errors encountered.
+- I will ask the professor:
+  1) Is my evaluation method (random cuts, 30-99%) acceptable?
+  2) Should I use the RUL cap?
+  3) Is it fine to keep a non-HMM reference like GBR, or do I need a
+     deeper learning baseline (LSTM/CNN)?
+
+Next tasks (Step 5: HSMM)
+-------------------------
+1. Build a small simulated dataset (with known hidden states), like in
+   the Shahin paper but with durations.
+2. Write my own HSMM: states, duration distribution (up to max D),
+   Gaussian emission, log-space forward-backward and EM.
+3. Validate: check that log-likelihood increases at each EM iteration.
+4. Then run it on C-MAPSS and compare with HMMelapsed.
+5. Then add the input (regime) to make IOHSMM.
+6. Continue the literature review and paper reading.
+
+
+=====================================================
+Date: 29 November 2026 (Step 5a: HSMM, without input)
+=====================================================
+
+What I did today
+----------------
+1. Created src/hsmm.py: a left-right explicit-duration HSMM.
+   - N states, strictly left to right (no skip/loop).
+   - Emission: Gaussian over 14 sensors (diag covariance).
+   - Duration: discretised Gaussian / Gamma / Lognormal (1..D).
+   - Log-space forward-backward, EM, duration M-step numerically
+     correct (scipy optimize).
+   - A training sequence starts at state 1, and the segment of state N
+     ends exactly at the last cycle (run-to-failure data).
+   - RUL: at the cut point (current state k, elapsed time e in it),
+     compute the posterior, convolve the residual duration and the
+     durations of the following states to build the full pmf of RUL.
+     From this we get the mean, median, quantiles.
+2. Created src/test_hsmm.py (all tests passed, on Claude's machine):
+   - Forward loglik == brute-force (enumerating all segmentations),
+     accuracy 1e-9.
+   - Backward loglik == forward loglik.
+   - State occupancy sums to T; each state is visited exactly once.
+   - Log-likelihood never decreased during EM.
+   - On simulated data, the true durations (50, 60, 30) were recovered
+     as 49.3, 61.5, 30.1. Emission means were recovered correctly.
+   - RUL pmf sums to 1; on simulated data the true value fell within
+     the 90% interval ~88% of the time.
+3. Created src/run_hsmm.py: fits the model, saves the full RUL
+   distribution for each val point (results/06_pred_*.csv), and the
+   metric of mean/median/q25/q10 predictions (results/06_hsmm_val.csv).
+   Model saved in models/.
+4. Added the hsmm section to config.yaml (n_iter: 25).
+
+(Note: all numbers below were run on Claude's machine. I need to
+confirm by matching the output of test_hsmm.py and run_hsmm.py on my
+own machine:
+[x] test_hsmm.py: ALL TESTS PASSED
+[x] run_hsmm.py 4:gaussian: mean RMSE 60.54, q10 RMSE 30.46)
+(ticked on 30 November)
+
+Results (validation, 160 points, 32 engines)
+--------------------------------------------
+  HSMM N=4 gaussian [mean]  RMSE 60.54  MAE 44.08  score_mean 26,359
+  HSMM N=4 gaussian [q50]   RMSE 56.21  MAE 41.17  score_mean 12,191
+  HSMM N=4 gaussian [q25]   RMSE 35.96  MAE 28.20  score_mean    183
+  HSMM N=4 gaussian [q10]   RMSE 30.46  MAE 23.71  score_mean     43
+  HSMM N=4 lognormal [mean] RMSE 91.54             score_mean 5.66M
+  HSMM N=4 lognormal [q10]  RMSE 29.51  MAE 23.33  score_mean     35
+  HSMM N=6 gaussian [mean]  RMSE 58.33             score_mean 15,581
+  HSMM N=6 gaussian [q10]   RMSE 28.92  MAE 22.43  score_mean     32
+  Comparison:
+  HMMelapsed (best)         RMSE ~39.7             score_mean ~340
+  Naive                     RMSE 37.25             score_mean 104.7
+  GBR (cap 125, with cycle) RMSE 23.14             score_mean 17.2
+  Fit time: ~4-5 minutes per model (25 EM iterations, 1 core).
+  BIC: N=4: 487,825; N=6: 421,507 (decreasing, no elbow).
+  EM monotone in every config (log-likelihood never decreased).
+
+Important findings
+------------------
+1. The mean prediction of a plain HSMM is poor (RMSE ~58-60, 72-76%
+   late), almost like a plain HMM. I did not expect this.
+   Cause (from the data): correlation between the length of the healthy
+   phase (onset) and the life after onset = -0.59. An engine that
+   starts degrading late ends quickly afterwards. HSMM treats the
+   durations as independent, so the std of total life is ~71
+   (independent) vs. the true ~46. The model captures excess
+   uncertainty and overestimates RUL. (I defined onset roughly by a
+   threshold on one sensor (s11), so the number is approximate.)
+   The fitted duration parameter of the first state sigma ~172 (nearly
+   half-normal), which reflects this spread-out uncertainty.
+2. Taking the lower quantile (q10/q25) of the RUL distribution makes
+   the results dramatically better: score_mean 26,359 -> 43,
+   RMSE 60.5 -> 30.5. It beats the HMM family and Naive, but not GBR.
+   This directly supports flavour A (score-aware prediction).
+3. But the distribution is not calibrated (on val, N=4 gaussian):
+   - True RUL <= q10 happens 37% of the time (ideal 10%).
+   - <= q25: 54% (ideal 25%); <= q50: 70% (ideal 50%).
+   - 90% interval [q05, q95] coverage 75% (ideal 90%);
+     50% interval [q25, q75] coverage 36% (ideal 50%).
+   - The model overestimates RUL everywhere (at 30-50% of life the true
+     RUL is ~115, the mean prediction is ~168).
+   => A good q10 score does not mean the model is right; it is one bias
+   being cancelled by another bias. I must write this honestly in the
+   paper.
+   => Flavour B (calibration/recalibration) is no longer optional; it
+   is needed.
+4. Lognormal duration makes the mean even worse (heavy right tail), but
+   q10 is good. For now, Gaussian is the default.
+
+Limitations / Caveats
+---------------------
+- I chose q10 by looking at validation, so the val result is
+  optimistic. The correct procedure: choose the quantile on val, then
+  show the result once on the test set, or engine-based
+  cross-validation. Not done yet.
+- Validation is only 32 engines; the points are not independent (5
+  cuts per engine). The difference between N=4 and N=6 is on the order
+  of noise.
+- Initialisation splits the life into equal parts (only from train);
+  must write this in the paper.
+- The model still does not use the input (regime): this is HSMM, not
+  IOHSMM.
+- The duration M-step uses a numerical optimizer, so EM monotonicity
+  is guaranteed only up to a very small numerical tolerance.
+
+Design decisions
+----------------
+- Duration family: Gaussian by default (discretised, truncated to
+  1..D).
+- For RUL prediction, save the full pmf, not just the mean.
+- The goal of HSMM is not to beat GBR; it is to show improvement along
+  HMM -> HMMelapsed -> HSMM -> IOHSMM + distribution/uncertainty.
+
+Problems / Questions (to ask the professor)
+-------------------------------------------
+1. The negative correlation (-0.59) among durations is a real problem.
+   Three paths:
+   (a) add the regime input first to make IOHSMM (the professor's
+       instruction),
+   (b) fix calibration (recalibration/conformal),
+   (c) model engine-specific degradation rate (late start = quick
+       end), which is more novel but harder.
+   Which path should I take?
+2. If I go with (c), is it novel enough? (I must verify myself in the
+   literature review: is there work on correlated durations or
+   engine-specific degradation rate in HSMMs?)
+3. Is it appropriate to present quantile-based prediction in the paper
+   as "score-aware prediction", with the calibration limitations?
+4. Do I also need the RUL cap (125) in HSMM?
+
+Next tasks (Step 5b)
+--------------------
+1. Run test_hsmm.py and run_hsmm.py on my own machine and match the
+   results.
+2. Decide the path (a/b/c) with the professor.
+3. Add the input (regime) to make IOHSMM: first only in duration, then
+   in transition/emission; separately for each ablation.
+4. Calibration: re-measure quantiles and intervals on validation,
+   evaluate once on test.
+5. Start the literature review (still pending): HSMM/IOHMM prognostics
+   on C-MAPSS, correlated duration.
+6. Read pages 5-7 of the Saxena paper and sections 2-3 of the Shahin
+   paper.
+
+
+=====================================================
+Date: 30 November 2026 (Literature search, supervisor's papers,
+                        regime check, Step 5b-1)
+=====================================================
+
+Confirmed on my machine today
+-----------------------------
+- test_hsmm.py: ALL TESTS PASSED (same as Claude's output: learned
+  durations 49.3, 61.5, 30.1; 90% interval coverage 0.88).
+- run_hsmm.py: results/06_hsmm_val.csv matches (N=4 gaussian: mean RMSE
+  60.54, q10 RMSE 30.46, q10 score_mean 43.13). So the two boxes in the
+  Step 5a entry above are now ticked.
+- check_regime_effect.py, test_iohmm.py and run_iohmm.py: outputs
+  matched Claude's exactly (all numbers below).
+
+What I did today
+----------------
+1. Ran 5 Google Scholar searches (HSMM RUL, input-output HSMM
+   prognostics, C-MAPSS HMM/HSMM RUL, HSMM correlated state durations,
+   PHM08 challenge data prognostics).
+2. Read the 4 papers my professor prepared (Shahin et al.: CIGI 2019,
+   ESREL 2019, IFAC 2020, J Risk & Reliability 2022).
+3. Checked whether the operating regime really changes the degradation
+   speed (src/check_regime_effect.py).
+4. Step 5b-1: wrote src/iohmm.py, test_iohmm.py, run_iohmm.py
+   (continuous IOHMM vs HMM vs IOHMM with shuffled input).
+5. Prepared a progress summary document for the supervisor meeting.
+
+Literature review: what I found
+-------------------------------
+(Only titles/abstracts seen, NOT read in full, unless stated.)
+- Shahin's PhD thesis (Univ. de Lorraine 2020, HAL tel-03064961): has a
+  part on IOHMM for RUL of an aircraft engine under multiple operating
+  conditions on the PHM08 data. Most important; to be read first.
+- Le, Berenguer, Chatelain (RAMS 2015): Multi-Branch HSMM (MBHSMM):
+  data split by operating condition, one model per condition. The
+  closest predecessor of an IOHSMM. Not read yet.
+- Liao, Xiang, Wang (arXiv 2002.05272): higher-order HSMM; used only
+  FD001 train (a single operating condition).
+- HiMAP (Kontogiannis et al., JOSS 2026): Python package for HMM and
+  HSMM prognostics, default dataset C-MAPSS (pip install himap).
+- Salinas-Camus and Eleftheroglou (PHM Europe 2024): HMM vs LSTM on
+  C-MAPSS, uncertainty.
+- arXiv 2605.31241 (May 2026): lifespan split into healthy/degraded
+  phases with uncertainty on C-MAPSS; close to my "late onset"
+  finding.
+- Ramasso and Saxena (2014): benchmark of methods on C-MAPSS datasets
+  (cited 327). Dong and He (2007): the original HSMM prognostics paper.
+- Shappell et al. (neuroscience): covariates controlling HSMM state
+  durations. Li et al. 2024: HSMM with hyper-Erlang sojourn time.
+- Warning: the "Input-Output Model" in "Probabilistic System-Level
+  Prognostics ..." papers is the Inoperability Input-Output Model, not
+  IOHMM (judged from the abstract only).
+- Dataset warning: C-MAPSS FD001-FD004 have 100/260/100/248 training
+  engines (from my understanding; confirm in Ramasso and Saxena). My
+  PHM08 challenge file has 218, so published FD00x numbers cannot be
+  compared directly with mine.
+- My earlier gap statement ("HSMM on C-MAPSS is new") was WRONG: HSMM
+  on turbofan data already exists. Any novelty claim must come from
+  elsewhere and must be checked against the literature.
+
+What the supervisor's papers do
+-------------------------------
+- CIGI 2019: IOHMM on simulated data, discrete symbols, diagnosis only.
+- ESREL 2019: IOHMM for the mean RUL and its lower/upper limits
+  (simulated data).
+- IFAC 2020: bootstrap 95% confidence intervals of the IOHMM
+  parameters (simulated data).
+- J Risk & Reliability 2022: handling missing data; the PHM08 evidence
+  is mainly ONE engine (true RUL 168, IOHMM says 156). I did not see a
+  table of RMSE/score over all test engines in this paper.
+- Continuous sensors are cut into 4 discrete symbols (thresholds on a
+  PCA-based index). My model uses Gaussian emissions.
+- Their RUL = expected time to reach the absorbing state (memoryless),
+  equivalent to my plain HMM baseline. They state that late
+  predictions are risky (consistent with my flavour A).
+- They criticise MBHSMM for splitting data by operating condition, but
+  conditions can change at any time. IOHSMM would combine MBHSMM's
+  duration modelling with IOHMM's single model that switches by input.
+
+Regime check (src/check_regime_effect.py)
+-----------------------------------------
+- The regime sequence is almost i.i.d.: P(next | current) differs from
+  the marginal frequency by at most 0.016.
+- An engine's regime mix explains engine life with R^2 = 0.048 (whole
+  life) and 0.042 (first half only); the chance level with 5
+  predictors and 152 engines is about 0.033.
+- Conclusion: in PHM08 the operating condition changes the sensor
+  VALUES, not the degradation SPEED (consistent with the Saxena paper
+  where the health index depends on time; I did not see the simulator
+  code).
+
+Step 5b-1: IOHMM vs HMM vs shuffled-input control
+-------------------------------------------------
+- Model: left-right Gaussian (diag) IOHMM, one transition matrix per
+  regime, P=1 gives a plain HMM. Three variants: HMM, IOHMM (true
+  regime), IOHMM-shuffled (regime order permuted inside each engine).
+- Checks: forward loglik == brute force (1e-9); P=1 == hmmlearn score;
+  EM monotone; simulated data recovers the true transitions; my HMM
+  reproduces the earlier hmmlearn baseline (N=4 elapsed RMSE 39.70 vs
+  39.67).
+- Sensitivity (simulation): when the input really drives the dynamics
+  (stay probability 0.97 vs 0.88) the held-out loglik gain is +0.31
+  +/- 0.08 nats per engine; the shuffled control shows none.
+- Validation (N=4, elapsed): RMSE HMM 39.70, IOHMM 40.21, shuffled
+  39.69; val loglik gain of IOHMM -0.11 +/- 0.10.
+- 5-fold CV over 184 engines, held-out loglik gain vs HMM:
+    N=4: real input -0.214 +/- 0.077 (t = -2.78); shuffled
+         +0.065 +/- 0.092
+    N=6: real input -0.187 +/- 0.080 (t = -2.35); shuffled
+         -0.129 +/- 0.036
+- The spread of the learned exit probabilities across the 6 regimes is
+  0.215 (coefficient of variation); with shuffled input it is
+  0.201-0.290 (mean 0.256). So the regime-to-regime differences are
+  estimation noise.
+- Conclusion: in this data the input gives no gain in the transitions;
+  extra parameters even cause slight overfitting.
+
+Limitations
+-----------
+- This does not prove that the effect is exactly zero: a strong effect
+  would have been detected; a very weak one (< about 0.25 nats per
+  engine) cannot be excluded.
+- Only PHM08 (6 regimes, one fault mode). Shahin's simulated
+  experiments, where the input was built to matter, are not
+  contradicted.
+
+Questions for the professor
+---------------------------
+1. Does the thesis report results on the full PHM08 test set? Which
+   split and metric?
+2. Is a continuous Gaussian emission acceptable instead of
+   discretising?
+3. RUL definition: time to the absorbing state or to the real failure?
+4. Since the input does not work in the transitions here, which way:
+   (a) keep it as a negative result, (b) put the input into the
+   emission, (c) find a dataset where the condition really drives
+   degradation, (d) shift the focus to HSMM durations, quantile
+   prediction and calibration?
+5. Should MBHSMM (Le 2015) be a baseline?
+
+Next tasks
+----------
+1. Meeting with the professor with the one-page summary.
+2. Read the PHM08 chapter of Shahin's thesis and Le 2015.
+3. Fill the literature table (method | data/split | operating
+   condition used as input? | metric | result | limits).
+4. Calibration (flavour B) and cross-validated quantile choice.
+5. Commit: git commit -m "Step 5b-1: IOHMM vs HMM vs shuffled-input
+   control (no gain from input)".
+
+
+=====================================================
+Date: 1 December 2026 (Step 6: cross-validated HSMM and calibration;
+                       Step 7: strong uncertainty baselines)
+=====================================================
+
+Numbers below were first produced on Claude's machine and re-checked
+on mine on 5 December:
+[x] test_calib.py: ALL TESTS PASSED
+[x] run_cv_hsmm.py and analyze_cv.py: results/08_cv_results.csv matches
+    (Naive 40.17 / 243.9; HMM+elapsed 37.69 / 279.2; GBR reference
+    25.52 / 32.58; HSMM raw mean 49.23 / 12,686; raw tuned quantile
+    34.01 / 141.99; global recalibrated median 35.25 / 217.9;
+    conditional recalibrated median 28.40 / 53.15; each as RMSE /
+    score_mean)
+[x] uncertainty_baselines.py (fixed version): results/09 matches up to
+    small GBR noise (see the 2 December entry)
+[x] analyze_cv.py console output matches (7 December): raw q10 0.25,
+    90% interval coverage 0.80; after conditional recalibration
+    q10 0.11 / 0.11 / 0.10 and q50 0.49 / 0.51 / 0.50 in the three
+    groups, 90% coverage 0.89; paired HSMM minus Naive RMSE -11.8
+    [-14.9, -8.3], minus HMM+elapsed -9.2 [-11.2, -7.2], minus GBR
+    reference +2.9 [+1.2, +4.7]
+
+What I did today (Step 6)
+-------------------------
+1. Wrote src/run_cv_hsmm.py: 5-fold engine-level cross-validation over
+   184 engines (train + val), 5 random cuts per engine (U(0.30, 0.99)
+   of life) = 920 out-of-fold points; the full HSMM RUL pmf is saved
+   for every point (results/08_cv_fold*.joblib). Naive, GBR and
+   HMM+elapsed are evaluated on the same points. The 34-engine test set
+   is NOT used.
+2. Wrote src/calib.py and test_calib.py (randomized PIT, recalibration
+   map, quantiles, score-optimal prediction) and src/analyze_cv.py.
+   Outputs: results/08_cv_results.csv, 08_cv_points.csv,
+   08_calibration.png. (One test of mine failed at first because my
+   expectation was wrong, not the code; I fixed the test.)
+3. Everything that is learned (quantile level, recalibration map) is
+   learned on the OTHER folds and applied to the held-out fold.
+
+Results (920 out-of-fold points, engine-bootstrap 95% CI)
+-----------------------------------------------------------
+  Naive                                   RMSE 40.2   score_mean  244
+  HMM + elapsed (N=4)                     RMSE 37.7   score_mean  279
+  HSMM raw mean                           RMSE 49.2   score_mean 12,687
+  HSMM raw quantile (tuned on other folds) RMSE 34.0  score_mean  142
+  HSMM conditional-recalibrated median    RMSE 28.4 [26.3, 30.5]
+                                                      score_mean   53
+  GBR reference (sensors + cycle)         RMSE 25.5   score_mean   32
+- Paired: HSMM (cond. recal.) minus Naive: RMSE -11.8 [-14.9, -8.3];
+  minus HMM+elapsed: RMSE -9.2 [-11.2, -7.2]; minus GBR: RMSE +2.9
+  [+1.3, +4.7] (GBR still better).
+- The earlier validation result (q10: RMSE 30.5, score 43) was
+  optimistic; with the quantile chosen on other folds it is 34.0 / 142.
+
+Important findings
+------------------
+1. The raw HSMM distribution is biased high: P(true <= q10) = 0.25
+   (ideal 0.10); 90% interval coverage 0.80.
+2. The bias is concentrated at the START of life. Groups of predicted
+   RUL (low / middle / high): mean prediction 32 / 88 / 171 vs mean
+   truth 35 / 86 / 104; P(true <= q10) = 0.11 / 0.17 / 0.48;
+   P(true <= q50) = 0.48 / 0.55 / 0.95 (my machine). Near the end of life the raw
+   HSMM is already well calibrated; at the start the sensors cannot say
+   how long the healthy phase will last.
+3. One global recalibration map fixes the average but breaks the good
+   group (q10 -> 0.02 in the low group) and does not improve the score.
+   A separate map per group of predicted RUL (maps learned on other
+   folds) gives q10 = 0.11 / 0.11 / 0.10, q50 = 0.49 / 0.51 / 0.50 and
+   90% interval coverage 0.89, and a large gain in RMSE and score.
+4. "Score-optimal" prediction (minimising the expected PHM08 score
+   under the predictive pmf): with the untruncated pmf it explodes
+   (RMSE 107, score 5.7e9) because the exponential score is dominated
+   by tiny, unrealistic tail probabilities. Cutting the pmf at
+   (longest training life - t + 30) repairs it (score ~81) but it is
+   still not better than the simple median.
+5. The recalibrated prediction plateaus near 120 for true RUL 100-200,
+   i.e. the model behaves like a RUL cap (similar to GBR with cap 125).
+
+Limitations
+-----------
+- I chose 3 groups after seeing the diagnostic (not tuned, but a degree
+  of freedom).
+- The recalibration maps come from PIT values of models that saw the
+  held-out fold's engines (mild leakage, standard in cross-fitting).
+- Bootstrap intervals cover engine variability, not refit variability.
+- Test set still untouched.
+
+Step 7: strong uncertainty baselines (first run, later corrected)
+-----------------------------------------------------------------
+- Wrote src/uncertainty_baselines.py. Features: 14 smoothed sensors +
+  cycle + 10-cycle trend of every sensor. Methods: GBR + split conformal
+  (global and conditional), quantile GBR (raw and CQR), MLP ensemble
+  (conformal and raw spread). Same folds, same 920 points; inside each
+  training fold 80% of the engines fit and 20% calibrate.
+- Main outcome (final numbers are in the 2 December entry): a standard
+  GBR + conformal beats the recalibrated HSMM on error AND interval
+  score at the same coverage.
+
+Next tasks
+----------
+1. Run the scripts above on my machine and compare.
+2. Update the supervisor summary (done on 2 December).
+
+
+=====================================================
+Date: 2 December 2026 (bug fix, strong baselines, Path A stacking,
+                       Path B censored HSMM, truncation finding)
+=====================================================
+
+Numbers below were first produced then re-checked
+on mine on 5 December:
+[x] uncertainty_baselines.py (fixed version) -> results/09 matches;
+    stack_test.py -> results/10 matches (small differences, below)
+[x] test_hsmm.py and test_hsmm_cens.py: ALL TESTS PASSED
+[x] prepare_censored.py (653 engines, 84,976 cycles);
+    run_cv_hsmm_cens.py ran 2 folds (about 22 minutes per fold on my
+    machine, stopped with Ctrl+C); analyze_cens.py matches
+[x] paired lines compared (7 December). uncertainty_baselines.py, HSMM
+    (cond. recal.) minus competitor, interval score / RMSE:
+      GBR + conformal (conditional)  +21.2 [11.5, 34.6] / +6.9 [5.2, 8.7]
+      GBR + conformal (global)       +10.0 [-0.2, 24.3] / +6.9
+        (borderline for the interval score, clear for RMSE)
+      MLP ens. + conformal (cond.)   +18.2 [8.0, 31.2] / +6.1 [4.4, 8.0]
+      QuantileGBR + CQR (cond.)      +18.7 [7.9, 32.1] / +4.2 [1.8, 7.3]
+      MLP ensemble, raw spread       -111.6 [-138.0, -87.5] / +6.1
+        (better interval score only because the ensemble is
+         over-confident: coverage 0.34)
+    stack_test.py: HSMM information, RMSE / interval score:
+      ridge      +0.02 [-0.14, 0.19] / +0.63 [-1.75, 2.99]
+      boosting   -0.16 [-0.69, 0.37] / +2.23 [-1.85, 6.30]
+    all intervals include zero
+
+A bug found and fixed
+---------------------
+- The script printed 1046 points instead of 920. Cause: I merged tables
+  on (fold, unit, t), which is not unique when two random cuts of one
+  engine fall on the same cycle, so rows were duplicated.
+- Fix: merge on (fold, pid, unit, t) with validate="one_to_one" and an
+  assertion on the row count. Numbers changed only slightly (HSMM RMSE
+  28.3 -> 28.4; paired interval-score difference +20.3 -> +20.8) and
+  the conclusion is unchanged.
+- Lesson: always assert row counts after merges.
+
+Strong baselines: final numbers (920 points, nominal coverage 0.90)
+-------------------------------------------------------------------
+  Method                               RMSE  cov90  width  interval score
+  Quantile GBR, raw                    24.2  0.86     74    89.3
+  GBR + conformal (conditional)        21.5  0.90     70    89.4
+  GBR + conformal (global)             21.5  0.92     79   100.6
+  Quantile GBR + CQR (global)          24.2  0.95     84    91.4
+  MLP ensemble + conformal (cond.)     22.3  0.90     71    92.5
+  HSMM, conditional recalibration      28.4  0.89     89   110.6
+  HSMM, raw                            34.0  0.80    111   162.0
+  MLP ensemble, raw spread             22.3  0.34     13   222.1
+- Interval score = Winkler score at the 90% level (lower is better).
+- Rows are as measured on my machine; the only row that differs from
+  Claude's run is GBR + conformal (conditional): 0.90 / 70 / 89.4
+  against 0.91 / 69 / 89.8 (GBR randomness, no effect on the story).
+- Paired, HSMM minus GBR + conformal (conditional), Claude's run:
+  interval score +20.8 [10.5, 34.3], RMSE +6.9 [5.2, 8.7]. On my
+  machine the point differences are +21.2 and +6.9, and the unpaired
+  95% bootstrap intervals do not overlap (interval score 102.0-123.4
+  vs 82.5-97.7; RMSE 26.3-30.5 vs 19.7-23.6). The HSMM is clearly
+  worse.
+- The earlier GBR reference (no trend features) was weak (RMSE 25.5);
+  with trend features it is 21.5.
+- Coverage of the 90% interval in terciles of each method's own
+  predicted RUL (low / middle / high), from my results/09:
+    GBR + conformal (global)       0.997 / 0.905 / 0.870  (average 0.92)
+    GBR + conformal (conditional)  0.922 / 0.895 / 0.896
+    HSMM, conditional recalib.     0.856 / 0.863 / 0.951  (average 0.89)
+    MLP ensemble, raw spread       0.603 / 0.281 / 0.150  (average 0.34)
+  A global conformal correction has about the right average but
+  over-covers the end of life and under-covers the start; the
+  conditional version fixes this. The HSMM is calibrated on average but
+  NOT uniformly in these groups (earlier I called it calibrated in all
+  groups; that was for groups of the raw predicted mean). An uncorrected
+  deep ensemble is badly over-confident.
+
+Path A: does HSMM information help a strong GBR? (src/stack_test.py)
+--------------------------------------------------------------------
+- Cross-validated stacking on the 920 out-of-fold points: second-level
+  ridge / boosting on [GBR prediction, cycle, HSMM summaries of the
+  RUL pmf (mean, std, q10, q50, q90)].
+- Adding the HSMM summaries, Claude's run: RMSE +0.03 [-0.13, +0.19]
+  (ridge) and -0.04 [-0.52, +0.44] (boosting); interval score -0.4
+  [-1.8, +0.9] and +0.8 [-2.8, +4.5]. HSMM-only second level: RMSE 29.4.
+  On my machine (results/10, point values): ridge 21.32 -> 21.34
+  (+0.02), boosting 20.80 -> 20.62 (-0.18); interval score +0.5 and
+  +2.0; HSMM-only 29.39. Same conclusion (within noise).
+- Conclusion: no measurable information beyond the GBR.
+- Limits: only 920 points at the second level; summary features, not
+  row-level HSMM states (a row-level hybrid with nested training was
+  not tested).
+
+Path B: HSMM trained also on the 653 truncated engines
+------------------------------------------------------
+- Extended src/hsmm.py with a right-censored EM (last segment still
+  running; survival function in the likelihood; expected remaining
+  duration in the M-step). New tests (test_hsmm_cens.py): brute-force
+  likelihood, posterior consistency, EM monotone, and a simulation
+  showing that treating truncated engines as complete is badly wrong
+  (duration errors of about 19-21 cycles). The old tests still pass.
+- Checked that the truncated engines are different engines from
+  train.txt (no first-cycle sensor vector matches), so nothing leaks
+  into the CV engines.
+- prepare_censored.py: 653 engines, 84,976 cycles, mean length 130
+  (min 15, max 364); their regime shares match the training data.
+- Cost: about 11.5 minutes per fold on Claude's machine, about 22 on
+  mine. I ran only 2 folds (370 points, 74 engines) and stopped.
+- Result on my machine (A = complete engines only, B = plus censored
+  engines): raw mean RMSE 51.88 vs 66.36; after conditional
+  recalibration RMSE 32.35 vs 32.19; paired B-A RMSE -0.19
+  [-2.69, +2.70], interval score -7.49 [-30.84, +12.44]. No benefit.
+  Coverage by group (low / middle / high): A 0.86 / 0.82 / 0.93, B
+  0.92 / 0.85 / 0.89. (GBR + conformal on the same points: RMSE 22.44,
+  interval score 93.2.) With only two folds, each recalibration map
+  comes from a single other fold, so the absolute numbers (32) are
+  worse than the 5-fold ones (28.4); only A against B is comparable.
+- The learned mean durations summed to 248 (vs about 211 for the real
+  mean life): too long.
+
+New finding: the truncation of the test files is informative
+------------------------------------------------------------
+- At the same cycle the truncated engines look LESS degraded than the
+  complete training engines (cycle 190: 0.44 vs 1.29 on a simple
+  health proxy).
+- Cutting the training engines at a random 30-99% of THEIR OWN life
+  reproduces most of the difference: number of engines still
+  observed (cycle 190: 99 vs 99; cycle 160: 191 vs 194) and degradation
+  level (real vs simulated: cycle 130: -0.22 vs -0.19; cycle 160: 0.10
+  vs 0.17; cycle 190: 0.33 vs 0.54; cycle 220: 0.70 vs 0.86), while
+  whole-life training engines give 0.12, 0.62, 1.15, 1.69. The match is
+  good but not exact (see the 5 December entry).
+- So the truncated engines come from the same population, but the cut
+  is proportional to each engine's life: the cut point carries
+  information about the life. Ordinary censored training assumes
+  independent censoring and is biased. A proper likelihood would need
+  the window T/0.99 <= L <= T/0.30 and a 1/L weight; this breaks the
+  forward-backward structure, I estimate hours per fold with my current
+  code, so I did not build it.
+- The cut fraction U(0.30, 0.99) is my inference (supported by the
+  simulation, but not the best fit, see the 5 December entry).
+
+Supervisor summary document
+---------------------------
+- Updated the document with cross-validated results (section 2b),
+  the strong baselines, and findings 5-9, plus a new question about
+  the next direction.
+
+Next tasks
+----------
+1. Run and confirm the scripts on my machine (list above).
+2. Meeting with the professor.
+
+
+=====================================================
+Date: 3 December 2026 (Pseudo-labels for truncated engines, paper
+                       outline)
+=====================================================
+
+What I did today
+----------------
+1. Ran src/semi_supervised.py (about 6 minutes). Question: can the 653
+   truncated engines improve a strong GBR + conformal model? For each
+   truncated engine (observed T cycles) the life L is inferred from: a
+   prior (kernel density of the training-fold lives), the truncation
+   window T/0.99 <= L <= T/0.30 with weight 1/L, and the GBR's own
+   capped RUL prediction at cycle T (error from held-out labelled
+   calibration engines). Pseudo-label of cycle c = min(Lhat - c, 125).
+   Weights fixed before looking at the results: 0.5 (main), 0.2 and 1.0
+   (sensitivity), plus a variant using only the cut point.
+2. Same 5-fold CV, same 920 points, same conformal calibration as the
+   step-7 baseline (baseline on my machine: RMSE 21.52, interval score
+   89.44).
+3. Paper outline document prepared ("Paper outline: probabilistic RUL
+   on PHM08 data").
+
+Results
+-------
+- Quality of the pseudo-labels (simulated truncation of held-out
+  labelled engines, true life known): life RMSE 25.89 cycles with
+  cut point + sensors, 37.15 with the cut point only, about 46 for the
+  prior alone.
+- Effect on the GBR (change in RMSE vs labelled-only, 95% CI):
+    cut point + sensors, w=0.2:  +0.71 [+0.31, +1.14]
+    cut point + sensors, w=0.5:  +1.30 [+0.72, +1.99]
+    cut point + sensors, w=1.0:  +1.89 [+1.13, +2.66]
+    cut point only,      w=0.5:  +3.81 [+2.80, +4.85]
+  (interval score: +0.7, +4.5, +8.3 and +7.6, with the first two
+  intervals including zero)
+- Conclusion: pseudo-labelling makes the model worse, and the more
+  weight the worse. The label error is a fixed offset per engine
+  (about as large as the model's own error), so it does not average
+  out.
+
+Overall status (honest assessment)
+----------------------------------
+- Routes tried for a better model, all negative: IOHMM input (no gain;
+  an IOHSMM was therefore not built), recalibrated HSMM (calibrated but
+  worse than GBR + conformal), HSMM + GBR hybrid (no added
+  information), censored HSMM training (no gain), pseudo-labels
+  (harmful).
+- What is solid: the evaluation protocol (engine-level CV, random cuts,
+  bootstrap CIs, leakage rules); the failure of the memoryless HMM; the
+  absence of a regime effect on degradation speed (with a shuffled
+  control and a simulated detection check); the need for CONDITIONAL
+  calibration; the over-confidence of an uncorrected deep ensemble; the
+  informative truncation of the test files.
+- Decision: the realistic paper is an analysis / benchmark paper, not a
+  new-method paper. The outline is in the document; novelty of the
+  calibration and truncation findings must be checked in the
+  literature first.
+
+Open questions for the professor
+--------------------------------
+1. Is an analysis / benchmark paper with these (mostly negative)
+   results acceptable, and for which venue?
+2. Do you know a dataset where operating conditions really drive
+   degradation (to test IOHSMM properly)?
+3. Should I add FD001-FD004 for generality, and a sequence-model
+   baseline (LSTM/CNN)?
+4. Is the PHM08 result in Shahin's thesis on the full test set (for a
+   direct comparison)?
+
+Next tasks
+----------
+1. Send the supervisor summary and the paper outline; get a meeting.
+2. Read the PHM08 chapter of Shahin's thesis and Le 2015; fill the
+   literature table; check the novelty of the calibration and
+   truncation findings.
+3. After the design is frozen: ONE final evaluation on the 34 held-out
+   test engines; optional FD001-FD004 replication; ablations; multiple
+   seeds.
+4. Save the truncation simulation as a script and a figure.
+5. Re-estimate the duration correlation with a proper onset definition.
+
+
+=====================================================
+Date: 5 December 2026 (pending scripts run on my machine; documents
+                       updated)
+=====================================================
+
+What I did today
+----------------
+1. Ran the pending scripts on my machine: prepare_censored.py,
+   test_hsmm.py, test_hsmm_cens.py, run_cv_hsmm_cens.py (2 folds),
+   analyze_cens.py, semi_supervised.py, test_calib.py, and checked
+   results/08, 09 and 10.
+2. Updated the supervisor summary and the paper outline documents with
+   the numbers from my machine.
+3. Added src/truncation_check.py to the project (run on 7 December).
+4. Updated this diary (confirmation boxes and my numbers in the earlier
+   entries).
+
+Results on my machine
+---------------------
+- results/08: conditional recalibrated median RMSE 28.40, score 53.15;
+  global recalibrated median 35.25 / 217.9.
+- test_hsmm.py and test_hsmm_cens.py: all tests PASS.
+- prepare_censored.py: 653 engines, 84,976 cycles, mean length 130
+  (min 15, max 364).
+- run_cv_hsmm_cens.py: about 22 minutes per fold, so I stopped after
+  2 folds. Learned mean durations: [50.1 57.4 78.5 61.6] and
+  [47.1 58.4 79.5 61.7].
+- analyze_cens.py: after recalibration RMSE 32.19 with the censored
+  engines (B) against 32.35 without them (A).
+- semi_supervised.py: baseline RMSE 21.52, interval score 89.44,
+  coverage 0.904; pseudo-label quality (life RMSE 25.89 with sensors,
+  37.15 cut point only); RMSE change at w=0.2 / 0.5 / 1.0: +0.71 /
+  +1.30 / +1.89.
+- GBR + conformal (conditional): interval score 89.44, coverage 0.904.
+- stacking with boosting (results/10): RMSE 20.80 -> 20.62 (-0.18).
+
+New observations from my own result files
+-----------------------------------------
+1. Coverage in terciles of each method's own predicted RUL (results/09):
+   global conformal GBR 0.997 / 0.905 / 0.870, conditional conformal
+   GBR 0.922 / 0.895 / 0.896, HSMM with conditional recalibration
+   0.856 / 0.863 / 0.951, uncorrected MLP ensemble 0.60 / 0.28 / 0.15.
+   So the HSMM is calibrated on average (0.89) but less uniformly than
+   conditional conformal GBR. The wording in the documents was updated
+   accordingly.
+2. Using one global recalibration map instead of per-group maps gives
+   RMSE 35.25 (score 217.9) against 28.40 (score 53.15) (results/08).
+3. results/08 also shows the score-optimal prediction under the HSMM
+   pmf: no truncation 74.8 / 107.1 RMSE (raw / recalibrated) with
+   exploding scores; truncated 37.7 / 37.3 (raw / recalibrated) and
+   30.2 for the conditional recalibration, none better than the median.
+
+Open items
+----------
+[ ] meeting with the professor (not yet fixed)
+
+Next tasks
+----------
+1. Read the PHM08 chapter of Shahin's thesis and Le 2015; fill the
+   literature table; check the novelty of the calibration and
+   truncation findings.
+2. Sensitivity of the evaluation to the cut range (0.2 to 1.0).
+3. After the design is frozen: ONE final evaluation on the 34 held-out
+   test engines; optional FD001-FD004 replication; ablations; multiple
+   seeds; a sequence-model baseline.
+
+
+=====================================================
+Date: 7 December 2026 (console outputs recorded; truncation_check.py;
+                       documents updated)
+=====================================================
+
+What I did today
+----------------
+1. Ran truncation_check.py, analyze_cv.py, uncertainty_baselines.py and
+   stack_test.py; the console outputs are recorded below.
+2. Updated the supervisor summary and the paper outline with the values
+   from my console output, and ticked the open items in the earlier
+   entries.
+
+Console outputs
+---------------
+- analyze_cv.py: paired differences (HSMM with conditional
+  recalibration minus the competitor, RMSE, 95% CI): minus Naive -11.8
+  [-14.9, -8.3]; minus HMM + elapsed -9.2 [-11.2, -7.2]; minus GBR
+  reference +2.9 [+1.2, +4.7]. Raw HSMM: P(true <= q10) = 0.25, 90%
+  interval coverage 0.80, P(true <= median) = 0.48 / 0.55 / 0.95 in the
+  three groups of predicted RUL. After conditional recalibration:
+  q10 0.11 / 0.11 / 0.10, q50 0.49 / 0.51 / 0.50, 90% coverage 0.89.
+- uncertainty_baselines.py: HSMM (conditional recalibration) minus the
+  competitor, interval score and RMSE:
+    GBR + conformal (conditional)  +21.2 [11.5, 34.6]  /  +6.9 [5.2, 8.7]
+    GBR + conformal (global)       +10.0 [-0.2, 24.3]  /  +6.9
+    MLP ensemble + conformal       +18.2 [8.0, 31.2]   /  +6.1 [4.4, 8.0]
+    Quantile GBR + CQR (cond.)     +18.7 [7.9, 32.1]   /  +4.2 [1.8, 7.3]
+    MLP ensemble, raw spread       -111.6 [-138.0, -87.5] / +6.1
+  (the last one is better only because that ensemble is over-confident:
+  coverage 0.34)
+- stack_test.py: HSMM information added to the GBR, change in RMSE and
+  in interval score: ridge +0.02 [-0.14, +0.19] and +0.63 [-1.75,
+  +2.99]; boosting -0.16 [-0.69, +0.37] and +2.23 [-1.85, +6.30]. All
+  intervals include zero.
+- truncation_check.py: the best-fitting cut range from the 653 observed
+  lengths is u ~ U(0.20, 1.00) (Kolmogorov-Smirnov distance 0.071);
+  U(0.30, 0.99) gives 0.115; no information (u ~ U(0, 1)) gives 0.172;
+  one fixed fraction (0.65) gives 0.295. The mean observed length is
+  130.1 (real) against 135.7 (simulated U(0.30, 0.99)). The 5% critical
+  value is about 0.053 for 653 engines, so even the best fit is not
+  exact: the real data contain more very short engines (down to 15
+  cycles) than a uniform cut gives.
+  Degradation index at cycle 190: 0.332 (real), 0.554 (simulated
+  U(0.30, 0.99)), 0.584 (simulated U(0.2, 1.0)), 1.149 (whole-life
+  training engines). Engines still observed at cycle 190: 99 (real),
+  100 and 91 (simulated). Outputs: results/13_truncation_fit.csv,
+  results/13_truncation_check.png.
+
+What the numbers change in my story
+-----------------------------------
+1. Against GBR + conformal with a GLOBAL correction the HSMM's
+   interval-score difference is only borderline (+10.0 [-0.2, 24.3]),
+   although its RMSE is clearly worse (+6.9). Against all other
+   supervised baselines both measures are clearly worse for the HSMM.
+   I must report this honestly: the HSMM's interval quality is not far
+   from a simple globally calibrated GBR, but its point error is.
+2. In the truncation check the real engines are slightly LESS degraded
+   than the simulated ones from cycle 160 on. So the simulation
+   explains most but not all of the difference; either the cut
+   distribution is different or the truncated engines are a slightly
+   slower-degrading sample. I will state it that way.
+3. The best-fitting cut range from the lengths alone (0.20 to 1.00) is
+   wider than my evaluation cuts (0.30 to 0.99); I still need to check
+   whether the ranking of methods changes with 0.20 to 1.00.
+
+Open items
+----------
+[ ] meeting with the professor (not yet fixed)
+[ ] Shahin's thesis (PHM08 chapter) and Le 2015: read
+[ ] literature table and novelty check (calibration and truncation
+    findings)
+[ ] sensitivity of the evaluation to the cut range 0.2 to 1.0
+[ ] final evaluation on the 34 held-out test engines (once, after the
+    design is frozen); optional FD001-FD004; sequence-model baseline;
+    ablations; multiple seeds
